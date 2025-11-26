@@ -1,10 +1,19 @@
+use std::{collections::VecDeque, sync::{Arc, Mutex}, time::{Duration, Instant}};
+
 use anyhow::{Context, Result};
-use r2r::{sensor_msgs::msg::PointCloud2, QosProfile};
+use r2r::{QosProfile, sensor_msgs::msg::{Imu, PointCloud2}};
 use r2r_subsc::operate_pcd::{PointXYZ, save_pcd};
 use tokio::{sync::broadcast, task};
 use futures::StreamExt; 
 
 const SAVE_DIR: &str = "data/output";
+const IMU_BUFFER_DURATION: Duration = Duration::from_secs(1); // 1秒ごとにグループ化
+
+#[derive(Debug, Clone)]
+struct LivoxIMU {
+    timestamp: u64,
+    angular_velocity: Vec<[f32; 3]>,
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -13,19 +22,29 @@ async fn main() -> Result<()> {
 
     let (shutdown_tx, _) = broadcast::channel::<()>(1);
 
+    // IMUデータのキューを共有
+    let imu_data_queue = Arc::new(Mutex::new(VecDeque::<LivoxIMU>::new()));
+    let imu_data_queue_clone = imu_data_queue.clone();
+
     let shutdown_rx = shutdown_tx.subscribe();
     let spin_task = tokio::spawn(async move {
-        run_ros_subscribers(shutdown_rx).await
+        run_ros_subscribers(shutdown_rx, imu_data_queue_clone).await
     });
 
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             log::info!("Ctrl-C received, shutting down.");
             let _ = shutdown_tx.send(());
+
+            // IMUデータをJSONに保存
+            save_imu_data_to_json(&imu_data_queue).await?;
         }
         res = spin_task => {
             res.context("ROS2 spin task finished")??;
             log::warn!("ROS2 spin task has completed.");
+
+            // IMUデータをJSONに保存
+            save_imu_data_to_json(&imu_data_queue).await?;
         }
     }
 
@@ -34,14 +53,19 @@ async fn main() -> Result<()> {
 
 async fn run_ros_subscribers(
     mut shutdown: broadcast::Receiver<()>,
+    imu_data_queue: Arc<Mutex<VecDeque<LivoxIMU>>>,
 ) -> Result<()> {
     let ctx = r2r::Context::create()?;
     let mut node = r2r::Node::create(ctx, "subscriber_node", "")?;
     let mut subsc_U011 = node.subscribe::<PointCloud2>("/livox/lidar_3JEDKC50014U011", QosProfile::default())?;
     let mut subsc_X621 = node.subscribe::<PointCloud2>("/livox/lidar_3JEDL3N0015X621", QosProfile::default())?;
+    let mut subsc_4201 = node.subscribe::<PointCloud2>("/livox/lidar", QosProfile::default())?;
+    let mut subsc_4201_imu = node.subscribe::<Imu>("/livox/imu", QosProfile::default())?;
 
     let mut shutdown_U011 = shutdown.resubscribe();
     let mut shutdown_X621 = shutdown.resubscribe();
+    let mut shutdown_4201 = shutdown.resubscribe();
+    let mut shutdown_4201_imu = shutdown.resubscribe();
 
     log::info!("Starting subscriber for /livox/lidar_3JEDKC50014U011 and /livox/lidar_3JEDL3N0015X621.");
 
@@ -120,11 +144,132 @@ async fn run_ros_subscribers(
         }
     });
 
+    let L4201_handle = tokio::spawn(async move {
+        let mut L4201_msg_count: usize = 0;
+
+        loop {
+            tokio::select! {
+                _ = shutdown_4201.recv() => {
+                    log::info!("Shutdown signal received for L4201 subscriber.");
+                    break;
+                }
+                msg = subsc_4201.next() => {
+                    match msg {
+                        Some(message) => {
+                            let points_num = (message.width * message.height) as usize;
+                            log::debug!("L4201 subscriber points: {}", points_num);
+                            let points = match parse_livox_pointcloud2(&message) {
+                                Ok(pts) => pts,
+                                Err(e) => {
+                                    log::error!("Error parsing point cloud for L4201: {:?}", e);
+                                    continue;
+                                }
+                            };
+
+                            // let filename = format!("4201/frame_{}.pcd", L4201_msg_count);
+                            let filename = format!("mid360/frame_{}.pcd", L4201_msg_count);
+                            match save_pcd(&points, SAVE_DIR, &filename) {
+                                Ok(_) => log::info!("Saved 4201 point cloud to {}", filename),
+                                Err(e) => log::error!("Failed to save 4201 point cloud: {:?}", e),
+                            }
+
+                            L4201_msg_count += 1;
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    });
+
+    let imu_handle = tokio::spawn(async move {
+        let mut current_batch: Vec<[f32; 3]> = Vec::new();
+        let mut batch_start_time: Option<Instant> = None;
+        let mut first_timestamp: u64 = 0;
+        let mut total_received = 0; // デバッグ用
+
+        loop {
+            tokio::select! {
+                _ = shutdown_4201_imu.recv() => {
+                    log::info!("Shutdown signal received for L4201 IMU subscriber.");
+                    break;
+                }
+                msg = subsc_4201_imu.next() => {
+                    match msg {
+                        Some(message) => {
+                            total_received += 1;
+                        let now = Instant::now();
+                        let current_timestamp = message.header.stamp.sec as u64 * 1_000_000_000 
+                                              + message.header.stamp.nanosec as u64;
+                        
+                        // 最初のメッセージ
+                        if batch_start_time.is_none() {
+                            batch_start_time = Some(now);
+                            first_timestamp = current_timestamp;
+                            current_batch.clear();
+                            log::info!("Started new IMU batch at timestamp {}", first_timestamp);
+                        } 
+                        // 1秒経過チェック
+                        else if now.duration_since(batch_start_time.unwrap()) >= IMU_BUFFER_DURATION {
+                            let batch_size = current_batch.len();
+                            
+                            // ★重要: std::mem::takeで所有権を移動（clone()不要）
+                            let imu_data = LivoxIMU {
+                                timestamp: first_timestamp,
+                                angular_velocity: std::mem::take(&mut current_batch),
+                            };
+                            
+                            // キューに追加（Mutexのロックを最小限に）
+                            {
+                                let mut queue = imu_data_queue.lock().unwrap();
+                                queue.push_back(imu_data);
+                            }
+                            
+                            log::info!("Saved IMU batch: {} samples (expected ~200, total received: {})", 
+                                      batch_size, total_received);
+                            
+                            // 新しいバッチを開始
+                            batch_start_time = Some(now);
+                            first_timestamp = current_timestamp;
+                            current_batch = Vec::with_capacity(250); // 新規作成
+                        }
+                        
+                        // 現在のバッチに追加
+                        current_batch.push([
+                            message.angular_velocity.x as f32,
+                            message.angular_velocity.y as f32,
+                            message.angular_velocity.z as f32,
+                        ]);
+                            
+                            // log::debug!("Added IMU sample (total in batch: {}): angular_velocity=({:.3}, {:.3}, {:.3})",
+                            //     current_batch.len(),
+                            //     message.angular_velocity.x,
+                            //     message.angular_velocity.y,
+                            //     message.angular_velocity.z,
+                            // );
+                            
+                            // log::debug!("Timestamp={} L4201 IMU data: linear_acceleration=({:.3}, {:.3}, {:.3}), angular_velocity=({:.3}, {:.3}, {:.3})",
+                            //     message.header.stamp.sec,
+                            //     message.linear_acceleration.x,
+                            //     message.linear_acceleration.y,
+                            //     message.linear_acceleration.z,
+                            //     message.angular_velocity.x,
+                            //     message.angular_velocity.y,
+                            //     message.angular_velocity.z,
+                            // );
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    });
+
     let mut node_for_spin = node;
     let mut shutdown_spin = shutdown.resubscribe();
     let spin_handle = task::spawn_blocking(move || {
         loop {
-            node_for_spin.spin_once(std::time::Duration::from_millis(20));
+            node_for_spin.spin_once(std::time::Duration::from_millis(3));
 
             if shutdown_spin.try_recv().is_ok() {
                 log::info!("Spin loop shutting down.");
@@ -142,6 +287,12 @@ async fn run_ros_subscribers(
         }
         _ = X621_handle => {
             log::info!("X621 subscriber task has completed.");
+        }
+        _ = L4201_handle => {
+            log::info!("L4201 subscriber task has completed.");
+        }
+        _ = imu_handle => {
+            log::info!("L4201 IMU subscriber task has completed.");
         }
         _ = spin_handle => {
             log::info!("Spin task has completed.");
@@ -170,4 +321,35 @@ fn parse_livox_pointcloud2(cloud: &PointCloud2) -> Result<Vec<PointXYZ>> {
     }
 
     Ok(points)
+}
+
+// IMUデータをJSONファイルに保存
+async fn save_imu_data_to_json(imu_data_queue: &Arc<Mutex<VecDeque<LivoxIMU>>>) -> Result<()> {
+    use serde::Serialize;
+    
+    #[derive(Serialize)]
+    struct SerializableIMU {
+        timestamp: u64,
+        angular_velocity: Vec<[f32; 3]>,
+        sample_count: usize,
+    }
+    
+    let queue = imu_data_queue.lock().unwrap();
+    let imu_data: Vec<SerializableIMU> = queue
+        .iter()
+        .map(|imu| SerializableIMU {
+            timestamp: imu.timestamp,
+            sample_count: imu.angular_velocity.len(),
+            angular_velocity: imu.angular_velocity.clone(),
+        })
+        .collect();
+    
+    let json_data = serde_json::to_string_pretty(&imu_data)?;
+    // let filename = format!("{}/4201-imu/imu_data.json", SAVE_DIR);
+    let filename = format!("{}/mid360-imu/imu_data.json", SAVE_DIR);
+    
+    tokio::fs::write(&filename, json_data).await?;
+    log::info!("Saved {} IMU batches (1-second intervals) to {}", imu_data.len(), filename);
+    
+    Ok(())
 }

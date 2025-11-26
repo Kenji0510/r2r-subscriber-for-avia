@@ -1297,6 +1297,8 @@ dependencies = [
  "pcd-rs",
  "r2r",
  "regex",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
