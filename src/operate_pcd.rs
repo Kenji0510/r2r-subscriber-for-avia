@@ -2,19 +2,20 @@ use anyhow::{Context, Result};
 use pcd_rs::{PcdDeserialize, PcdSerialize, Reader, WriterInit};
 
 #[derive(Clone, Debug, PcdDeserialize, PcdSerialize)]
-pub struct PointXYZ {
+pub struct PointXYZT {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+    pub timestamp: f64,
 }
 
-pub fn save_pcd(points: &[PointXYZ], save_dir: &str, filename: &str) -> Result<()> {
+pub fn save_pcd(points: &[PointXYZT], save_dir: &str, filename: &str) -> Result<()> {
     let save_path = format!("{}/{}", save_dir, filename);
     let mut writer = WriterInit {
         width: 1,
         height: points.len() as u64,
         viewpoint: Default::default(),
-        data_kind: pcd_rs::DataKind::Binary,
+        data_kind: pcd_rs::DataKind::Ascii,
         schema: None,
     }
     .create(&save_path)
@@ -30,7 +31,7 @@ pub fn save_pcd(points: &[PointXYZ], save_dir: &str, filename: &str) -> Result<(
 
 pub fn load_pcd_xyz(
     file_path: &str,
-) -> Result<Vec<PointXYZ>> {
+) -> Result<Vec<PointXYZT>> {
     let reader = match Reader::open(file_path) {
         Ok(r) => r,
         Err(e) => {
@@ -39,7 +40,7 @@ pub fn load_pcd_xyz(
         }
     };
 
-    let points: Vec<PointXYZ> = match reader.collect() {
+    let points: Vec<PointXYZT> = match reader.collect() {
         Ok(p) => p,
         Err(e) => {
             eprintln!("Failed to read PCD data: {}", e);

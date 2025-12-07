@@ -2,7 +2,7 @@ use std::{collections::VecDeque, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 use anyhow::{Context, Result};
 use r2r::{QosProfile, sensor_msgs::msg::{Imu, PointCloud2}};
-use r2r_subsc::operate_pcd::{PointXYZ, save_pcd};
+use r2r_subsc::operate_pcd::{PointXYZT, save_pcd};
 use tokio::{sync::broadcast, task};
 use futures::StreamExt; 
 
@@ -302,7 +302,7 @@ async fn run_ros_subscribers(
     Ok(())
 }
 
-fn parse_livox_pointcloud2(cloud: &PointCloud2) -> Result<Vec<PointXYZ>> {
+fn parse_livox_pointcloud2(cloud: &PointCloud2) -> Result<Vec<PointXYZT>> {
     let points_num = (cloud.width * cloud.height) as usize;
     let point_step = cloud.point_step as usize;
     let mut points = Vec::with_capacity(points_num);
@@ -311,10 +311,11 @@ fn parse_livox_pointcloud2(cloud: &PointCloud2) -> Result<Vec<PointXYZ>> {
         let offset = i * point_step;
 
         if offset + point_step <= cloud.data.len() {
-            let p = PointXYZ {
+            let p = PointXYZT {
                 x: f32::from_le_bytes(cloud.data[offset..offset + 4].try_into().unwrap()),
                 y: f32::from_le_bytes(cloud.data[offset + 4..offset + 8].try_into().unwrap()),
                 z: f32::from_le_bytes(cloud.data[offset + 8..offset + 12].try_into().unwrap()),
+                timestamp: f64::from_le_bytes(cloud.data[offset + 18..offset + 26].try_into().unwrap()),
             };
             points.push(p);
         }

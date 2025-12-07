@@ -5,7 +5,7 @@ use async_std::{fs, path::PathBuf, stream::StreamExt};
 use linfa_clustering::{Dbscan};
 use ndarray::{Array2};
 use r2r_subsc::operate_pcd::save_pcd;
-use r2r_subsc::operate_pcd::{PointXYZ, load_pcd_xyz};
+use r2r_subsc::operate_pcd::{PointXYZT, load_pcd_xyz};
 use regex::Regex;
 
 const LOAD_DIR: &str = "/home/kenji/workspace/python/operation_pcd/data/output/backsubtracted/20251111/H927-hallway-walking-test-20251111/backsubtracted";
@@ -128,7 +128,7 @@ async fn main() -> Result<()> {
                     })
                     .collect();
                 
-                let cluster_points: Vec<PointXYZ> = cluster_indices
+                let cluster_points: Vec<PointXYZT> = cluster_indices
                     .iter()
                     .map(|&idx| points[idx].clone())
                     .collect();
@@ -179,7 +179,7 @@ async fn load_filenames(dir_path: &str) -> Result<Vec<PathBuf>> {
 }
 
 async fn transform_pcd_to_array2(
-    points: &[PointXYZ],
+    points: &[PointXYZT],
 ) -> Array2<f64> {
     let mut points_arr = Array2::<f64>::zeros((points.len(), 3));
     for (i, p) in points.iter().enumerate() {
