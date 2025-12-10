@@ -8,8 +8,8 @@ use r2r_subsc::operate_pcd::save_pcd;
 use r2r_subsc::operate_pcd::{PointXYZ, load_pcd_xyz};
 use regex::Regex;
 
-const LOAD_DIR: &str = "/home/kenji/workspace/python/operation_pcd/data/output/backsubtracted/20251111/H927-hallway-walking-test-20251111/backsubtracted";
-const SAVE_DIR: &str = "data/output/clustering/H927-hallway-walking-test-20251111";
+const LOAD_DIR: &str = "/home/kenji/workspace/python/operation_pcd/data/output/backsubtracted/20251205/person-test";
+const SAVE_DIR: &str = "data/output/clustering/20251205/person-test";
 
 #[tokio::main]
 async fn main() -> Result<()> {
