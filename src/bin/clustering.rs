@@ -4,12 +4,12 @@ use linfa::prelude::*;
 use async_std::{fs, path::PathBuf, stream::StreamExt};
 use linfa_clustering::{Dbscan};
 use ndarray::{Array2};
-use r2r_subsc::operate_pcd::save_pcd;
+use r2r_subsc::operate_pcd::{PointXYZ, load_pcd_only_xyz, save_pcd, save_pcd_only_xyz};
 use r2r_subsc::operate_pcd::{PointXYZT, load_pcd_xyz};
 use regex::Regex;
 
-const LOAD_DIR: &str = "/home/kenji/workspace/python/operation_pcd/data/output/backsubtracted/20251111/H927-hallway-walking-test-20251111/backsubtracted";
-const SAVE_DIR: &str = "data/output/clustering/H927-hallway-walking-test-20251111";
+const LOAD_DIR: &str = "/home/kenji/workspace/python/operation_pcd/data/output/backsubtracted/20251219/test";
+const SAVE_DIR: &str = "data/output/clustering/20251219/test";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -18,7 +18,7 @@ async fn main() -> Result<()> {
     let mut count = 0;
     for file_path in dir {
         println!("Processing file: {:?}", file_path);
-        let points = match load_pcd_xyz(file_path.to_str().unwrap()) {
+        let points = match load_pcd_only_xyz(file_path.to_str().unwrap()) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("Failed to load PCD file {:?}: {:?}", file_path, e);
@@ -39,7 +39,7 @@ async fn main() -> Result<()> {
 
         // 2. クラスタリング後の「合計サイズのフィルタ」
         // ★ ここを 1500 に設定
-        let filter_total_min_size: usize = 300;
+        let filter_total_min_size: usize = 600;
 
         // --- アルゴリズムの実行 ---
         // (1) の「密度」パラメータを使う
@@ -128,7 +128,11 @@ async fn main() -> Result<()> {
                     })
                     .collect();
                 
-                let cluster_points: Vec<PointXYZT> = cluster_indices
+                // let cluster_points: Vec<PointXYZT> = cluster_indices
+                //     .iter()
+                //     .map(|&idx| points[idx].clone())
+                //     .collect();
+                let cluster_points: Vec<PointXYZ> = cluster_indices
                     .iter()
                     .map(|&idx| points[idx].clone())
                     .collect();
@@ -139,7 +143,7 @@ async fn main() -> Result<()> {
                 
                 let filename = format!("H927_cluster_{}_frame_{}.pcd", id, count);
                 
-                match save_pcd(&cluster_points, SAVE_DIR, &filename) {
+                match save_pcd_only_xyz(&cluster_points, SAVE_DIR, &filename) {
                     Ok(_) => println!("  Saved cluster point cloud to {}", filename),
                     Err(e) => eprintln!("  Failed to save cluster point cloud: {:?}", e),
                 }
@@ -178,8 +182,20 @@ async fn load_filenames(dir_path: &str) -> Result<Vec<PathBuf>> {
     Ok(filenames)
 }
 
+// async fn transform_pcd_to_array2(
+//     points: &[PointXYZT],
+// ) -> Array2<f64> {
+//     let mut points_arr = Array2::<f64>::zeros((points.len(), 3));
+//     for (i, p) in points.iter().enumerate() {
+//         points_arr[[i, 0]] = p.x as f64;
+//         points_arr[[i, 1]] = p.y as f64;
+//         points_arr[[i, 2]] = p.z as f64;
+//     }
+//     points_arr
+// }
+
 async fn transform_pcd_to_array2(
-    points: &[PointXYZT],
+    points: &[PointXYZ],
 ) -> Array2<f64> {
     let mut points_arr = Array2::<f64>::zeros((points.len(), 3));
     for (i, p) in points.iter().enumerate() {

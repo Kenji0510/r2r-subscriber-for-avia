@@ -13,6 +13,7 @@ const IMU_BUFFER_DURATION: Duration = Duration::from_secs(1); // 1秒ごとに�
 struct LivoxIMU {
     timestamp: u64,
     angular_velocity: Vec<[f32; 3]>,
+    linear_acceleration: Vec<[f32; 3]>,
 }
 
 #[tokio::main]
@@ -61,6 +62,8 @@ async fn run_ros_subscribers(
     let mut subsc_X621 = node.subscribe::<PointCloud2>("/livox/lidar_3JEDL3N0015X621", QosProfile::default())?;
     let mut subsc_4201 = node.subscribe::<PointCloud2>("/livox/lidar", QosProfile::default())?;
     let mut subsc_4201_imu = node.subscribe::<Imu>("/livox/imu", QosProfile::default())?;
+    // let mut subsc_4201 = node.subscribe::<PointCloud2>("/livox/lidar_192_168_10_185", QosProfile::default())?;
+    // let mut subsc_4201_imu = node.subscribe::<Imu>("/livox/imu_192_168_10_185", QosProfile::default())?;
 
     let mut shutdown_U011 = shutdown.resubscribe();
     let mut shutdown_X621 = shutdown.resubscribe();
@@ -183,7 +186,8 @@ async fn run_ros_subscribers(
     });
 
     let imu_handle = tokio::spawn(async move {
-        let mut current_batch: Vec<[f32; 3]> = Vec::new();
+        let mut current_batch_angular: Vec<[f32; 3]> = Vec::new();
+        let mut current_batch_linear: Vec<[f32; 3]> = Vec::new();
         let mut batch_start_time: Option<Instant> = None;
         let mut first_timestamp: u64 = 0;
         let mut total_received = 0; // デバッグ用
@@ -192,6 +196,15 @@ async fn run_ros_subscribers(
             tokio::select! {
                 _ = shutdown_4201_imu.recv() => {
                     log::info!("Shutdown signal received for L4201 IMU subscriber.");
+                    if !current_batch_angular.is_empty() {
+                        let imu_data = LivoxIMU {
+                            timestamp: first_timestamp,
+                            angular_velocity: current_batch_angular,
+                            linear_acceleration: current_batch_linear,
+                        };
+                        imu_data_queue.lock().unwrap().push_back(imu_data);
+                        log::info!("Saved final IMU batch");
+                    }
                     break;
                 }
                 msg = subsc_4201_imu.next() => {
@@ -206,17 +219,19 @@ async fn run_ros_subscribers(
                         if batch_start_time.is_none() {
                             batch_start_time = Some(now);
                             first_timestamp = current_timestamp;
-                            current_batch.clear();
+                            current_batch_angular.clear();
+                            current_batch_linear.clear();
                             log::info!("Started new IMU batch at timestamp {}", first_timestamp);
                         } 
                         // 1秒経過チェック
                         else if now.duration_since(batch_start_time.unwrap()) >= IMU_BUFFER_DURATION {
-                            let batch_size = current_batch.len();
+                            let batch_size = current_batch_angular.len();
                             
                             // ★重要: std::mem::takeで所有権を移動（clone()不要）
                             let imu_data = LivoxIMU {
                                 timestamp: first_timestamp,
-                                angular_velocity: std::mem::take(&mut current_batch),
+                                angular_velocity: std::mem::take(&mut current_batch_angular),
+                                linear_acceleration: std::mem::take(&mut current_batch_linear),
                             };
                             
                             // キューに追加（Mutexのロックを最小限に）
@@ -231,14 +246,20 @@ async fn run_ros_subscribers(
                             // 新しいバッチを開始
                             batch_start_time = Some(now);
                             first_timestamp = current_timestamp;
-                            current_batch = Vec::with_capacity(250); // 新規作成
+                            current_batch_angular = Vec::with_capacity(250);
+                            current_batch_linear = Vec::with_capacity(250);
                         }
                         
                         // 現在のバッチに追加
-                        current_batch.push([
+                        current_batch_angular.push([
                             message.angular_velocity.x as f32,
                             message.angular_velocity.y as f32,
                             message.angular_velocity.z as f32,
+                        ]);
+                        current_batch_linear.push([
+                            message.linear_acceleration.x as f32,
+                            message.linear_acceleration.y as f32,
+                            message.linear_acceleration.z as f32,
                         ]);
                             
                             // log::debug!("Added IMU sample (total in batch: {}): angular_velocity=({:.3}, {:.3}, {:.3})",
@@ -307,17 +328,34 @@ fn parse_livox_pointcloud2(cloud: &PointCloud2) -> Result<Vec<PointXYZT>> {
     let point_step = cloud.point_step as usize;
     let mut points = Vec::with_capacity(points_num);
 
+    log::debug!("PointCloud2: width={}, height={}, point_step={}, data_len={}, expected_size={}", 
+               cloud.width, cloud.height, point_step, cloud.data.len(), points_num * point_step);
+
+    // ★判定: point_stepで形式を自動判別
+    let has_timestamp = point_step >= 26;
+    
     for i in 0..points_num {
         let offset = i * point_step;
 
-        if offset + point_step <= cloud.data.len() {
+        // ★XYZは共通（12バイト）、タイムスタンプは条件付き
+        if offset + 12 <= cloud.data.len() {
+            let timestamp = if has_timestamp && offset + 26 <= cloud.data.len() {
+                f64::from_le_bytes(cloud.data[offset + 18..offset + 26].try_into().unwrap())
+            } else {
+                0.0 // タイムスタンプなしの場合はデフォルト値
+            };
+
             let p = PointXYZT {
                 x: f32::from_le_bytes(cloud.data[offset..offset + 4].try_into().unwrap()),
                 y: f32::from_le_bytes(cloud.data[offset + 4..offset + 8].try_into().unwrap()),
                 z: f32::from_le_bytes(cloud.data[offset + 8..offset + 12].try_into().unwrap()),
-                timestamp: f64::from_le_bytes(cloud.data[offset + 18..offset + 26].try_into().unwrap()),
+                timestamp,
             };
             points.push(p);
+        } else {
+            log::warn!("Skipping point {} due to insufficient data (offset={}, available={})", 
+                      i, offset, cloud.data.len());
+            break;
         }
     }
 
@@ -332,6 +370,7 @@ async fn save_imu_data_to_json(imu_data_queue: &Arc<Mutex<VecDeque<LivoxIMU>>>) 
     struct SerializableIMU {
         timestamp: u64,
         angular_velocity: Vec<[f32; 3]>,
+        linear_acceleration: Vec<[f32; 3]>,
         sample_count: usize,
     }
     
@@ -342,6 +381,7 @@ async fn save_imu_data_to_json(imu_data_queue: &Arc<Mutex<VecDeque<LivoxIMU>>>) 
             timestamp: imu.timestamp,
             sample_count: imu.angular_velocity.len(),
             angular_velocity: imu.angular_velocity.clone(),
+            linear_acceleration: imu.linear_acceleration.clone(),
         })
         .collect();
     
