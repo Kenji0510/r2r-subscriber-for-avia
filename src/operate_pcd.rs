@@ -16,7 +16,6 @@ pub struct PointXYZ {
     pub z: f32,
 }
 
-
 pub fn save_pcd(points: &[PointXYZT], save_dir: &str, filename: &str) -> Result<()> {
     let save_path = format!("{}/{}", save_dir, filename);
     let mut writer = WriterInit {
@@ -30,9 +29,13 @@ pub fn save_pcd(points: &[PointXYZT], save_dir: &str, filename: &str) -> Result<
     .context("Failed to create PCD file")?;
 
     for p in points {
-        writer.push(p).context("Failed to write point to PCD file")?;
+        writer
+            .push(p)
+            .context("Failed to write point to PCD file")?;
     }
-    writer.finish().context("Failed to finish writing PCD file")?;
+    writer
+        .finish()
+        .context("Failed to finish writing PCD file")?;
 
     Ok(())
 }
@@ -50,16 +53,18 @@ pub fn save_pcd_only_xyz(points: &[PointXYZ], save_dir: &str, filename: &str) ->
     .context("Failed to create PCD file")?;
 
     for p in points {
-        writer.push(p).context("Failed to write point to PCD file")?;
+        writer
+            .push(p)
+            .context("Failed to write point to PCD file")?;
     }
-    writer.finish().context("Failed to finish writing PCD file")?;
+    writer
+        .finish()
+        .context("Failed to finish writing PCD file")?;
 
     Ok(())
 }
 
-pub fn load_pcd_xyz(
-    file_path: &str,
-) -> Result<Vec<PointXYZT>> {
+pub fn load_pcd_xyz(file_path: &str) -> Result<Vec<PointXYZT>> {
     let reader = match Reader::open(file_path) {
         Ok(r) => r,
         Err(e) => {
@@ -79,9 +84,7 @@ pub fn load_pcd_xyz(
     Ok(points)
 }
 
-pub fn load_pcd_only_xyz(
-    file_path: &str,
-) -> Result<Vec<PointXYZ>> {
+pub fn load_pcd_only_xyz(file_path: &str) -> Result<Vec<PointXYZ>> {
     let reader = match Reader::open(file_path) {
         Ok(r) => r,
         Err(e) => {

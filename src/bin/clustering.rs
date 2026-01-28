@@ -1,14 +1,15 @@
 use anyhow::Result;
+use async_std::{fs, path::PathBuf, stream::StreamExt};
 use linfa::dataset::AsSingleTargets;
 use linfa::prelude::*;
-use async_std::{fs, path::PathBuf, stream::StreamExt};
-use linfa_clustering::{Dbscan};
-use ndarray::{Array2};
+use linfa_clustering::Dbscan;
+use ndarray::Array2;
 use r2r_subsc::operate_pcd::{PointXYZ, load_pcd_only_xyz, save_pcd, save_pcd_only_xyz};
 use r2r_subsc::operate_pcd::{PointXYZT, load_pcd_xyz};
 use regex::Regex;
 
-const LOAD_DIR: &str = "/home/kenji/workspace/python/operation_pcd/data/output/backsubtracted/20251219/test";
+const LOAD_DIR: &str =
+    "/home/kenji/workspace/python/operation_pcd/data/output/backsubtracted/20251219/test";
 const SAVE_DIR: &str = "data/output/clustering/20251219/test";
 
 #[tokio::main]
@@ -35,7 +36,7 @@ async fn main() -> Result<()> {
         // 1. アルゴリズム（DBSCAN）に渡す「密度の定義」
         // (min_samplesに相当)
         // ★ ここを 10 に設定
-        let dbscan_density_min_points: usize = 10; 
+        let dbscan_density_min_points: usize = 10;
 
         // 2. クラスタリング後の「合計サイズのフィルタ」
         // ★ ここを 1500 に設定
@@ -65,7 +66,6 @@ async fn main() -> Result<()> {
         }
         println!("----------------------------------------------");
 
-
         // --- 後処理のフィルタリング ---
         // (2) の「合計サイズ」パラメータ (1500) を使う
         // let large_clusters: Vec<_> = cluster_counts
@@ -85,7 +85,8 @@ async fn main() -> Result<()> {
                     return false;
                 }
 
-                let cluster_z_values: Vec<f32> = labels.iter()
+                let cluster_z_values: Vec<f32> = labels
+                    .iter()
                     .enumerate()
                     .filter_map(|(idx, lbl)| {
                         if lbl == **label_opt {
@@ -95,39 +96,48 @@ async fn main() -> Result<()> {
                         }
                     })
                     .collect();
-                
+
                 if cluster_z_values.is_empty() {
                     return false;
                 }
-                
+
                 // z軸の最大値と最小値を計算
-                let z_min = cluster_z_values.iter().copied().fold(f32::INFINITY, f32::min);
-                let z_max = cluster_z_values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let z_min = cluster_z_values
+                    .iter()
+                    .copied()
+                    .fold(f32::INFINITY, f32::min);
+                let z_max = cluster_z_values
+                    .iter()
+                    .copied()
+                    .fold(f32::NEG_INFINITY, f32::max);
                 let height = z_max - z_min;
-                
+
                 // 高さが0.9m以上かチェック
                 height >= min_height
             }) // ★ 1500 でフィルタ
             .collect();
 
         // --- 保存処理 (以降は変更不要) ---
-        println!("Found {} large clusters (>= {} points)", 
-                 large_clusters.len(), filter_total_min_size);
+        println!(
+            "Found {} large clusters (>= {} points)",
+            large_clusters.len(),
+            filter_total_min_size
+        );
 
         for (label_opt, point_count) in large_clusters {
-            
             if let Some(id) = *label_opt {
-                
                 // (cluster_indices と cluster_points の取得)
                 // ... (省略) ...
                 let cluster_indices: Vec<usize> = labels
                     .iter()
                     .enumerate()
-                    .filter_map(|(idx, lbl)| {
-                        if lbl == *label_opt { Some(idx) } else { None }
-                    })
+                    .filter_map(
+                        |(idx, lbl)| {
+                            if lbl == *label_opt { Some(idx) } else { None }
+                        },
+                    )
                     .collect();
-                
+
                 // let cluster_points: Vec<PointXYZT> = cluster_indices
                 //     .iter()
                 //     .map(|&idx| points[idx].clone())
@@ -138,11 +148,11 @@ async fn main() -> Result<()> {
                     .collect();
 
                 println!("Clustering took: {:?}", start.elapsed());
-                
+
                 println!("Saving Cluster {} ({} points)", id, cluster_points.len());
-                
+
                 let filename = format!("H927_cluster_{}_frame_{}.pcd", id, count);
-                
+
                 match save_pcd_only_xyz(&cluster_points, SAVE_DIR, &filename) {
                     Ok(_) => println!("  Saved cluster point cloud to {}", filename),
                     Err(e) => eprintln!("  Failed to save cluster point cloud: {:?}", e),
@@ -194,9 +204,7 @@ async fn load_filenames(dir_path: &str) -> Result<Vec<PathBuf>> {
 //     points_arr
 // }
 
-async fn transform_pcd_to_array2(
-    points: &[PointXYZ],
-) -> Array2<f64> {
+async fn transform_pcd_to_array2(points: &[PointXYZ]) -> Array2<f64> {
     let mut points_arr = Array2::<f64>::zeros((points.len(), 3));
     for (i, p) in points.iter().enumerate() {
         points_arr[[i, 0]] = p.x as f64;

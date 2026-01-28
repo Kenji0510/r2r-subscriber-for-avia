@@ -3,7 +3,6 @@ use async_std::{fs, path::PathBuf, stream::StreamExt};
 use r2r_subsc::operate_pcd::{PointXYZT, load_pcd_xyz, save_pcd};
 use regex::Regex;
 
-
 const U011_SAVE_DIR: &str = "data/output/U011";
 const X621_SAVE_DIR: &str = "data/output/X621";
 
@@ -109,8 +108,9 @@ async fn load_filenames(dir_path: &str) -> Result<Vec<PathBuf>> {
     Ok(filenames)
 }
 
-fn transform_pointcloud(points: &[PointXYZT], matrix: &[[f32; 4]; 4]) ->Vec<PointXYZT> {
-    points.iter()
+fn transform_pointcloud(points: &[PointXYZT], matrix: &[[f32; 4]; 4]) -> Vec<PointXYZT> {
+    points
+        .iter()
         .map(|p| {
             let x = matrix[0][0] * p.x + matrix[0][1] * p.y + matrix[0][2] * p.z + matrix[0][3];
             let y = matrix[1][0] * p.x + matrix[1][1] * p.y + matrix[1][2] * p.z + matrix[1][3];
