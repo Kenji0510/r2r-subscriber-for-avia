@@ -1296,6 +1296,7 @@ dependencies = [
  "nohash-hasher",
  "pcd-rs",
  "r2r",
+ "r2r_msg_gen",
  "regex",
  "serde",
  "serde_json",

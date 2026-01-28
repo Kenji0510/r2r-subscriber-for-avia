@@ -9,9 +9,13 @@ use futures::StreamExt;
 use r2r::{
     QosProfile,
     sensor_msgs::msg::{Imu, PointCloud2},
+    std_msgs::msg::Header,
 };
 use r2r_subsc::operate_pcd::{PointXYZT, save_pcd};
+use serde::{Deserialize, Serialize};
 use tokio::{sync::broadcast, task};
+
+use r2r::livox_interfaces::msg::CustomMsg;
 
 const SAVE_DIR: &str = "data/output";
 const IMU_BUFFER_DURATION: Duration = Duration::from_secs(1); // 1秒ごとにグループ化
@@ -75,7 +79,7 @@ async fn run_ros_subscribers(
     let ctx = r2r::Context::create()?;
     let mut node = r2r::Node::create(ctx, "subscriber_node", "")?;
     let mut subsc_1691 =
-        node.subscribe::<PointCloud2>("/livox/lidar_3JEDL9M001C1691", QosProfile::default())?;
+        node.subscribe::<CustomMsg>("/livox/lidar_3JEDL9M001C1691", QosProfile::default())?;
     let mut subsc_1691_imu =
         node.subscribe::<Imu>("/livox/imu_3JEDL9M001C1691", QosProfile::default())?;
     let mut subsc_4201 =
@@ -90,7 +94,9 @@ async fn run_ros_subscribers(
     let mut shutdown_4201 = shutdown.resubscribe();
     let mut shutdown_4201_imu = shutdown.resubscribe();
 
-    log::info!("Starting subscriber for /livox/lidar_192_168_10_185 and /livox/lidar_3JEDL9M001C1691.");
+    log::info!(
+        "Starting subscriber for /livox/lidar_192_168_10_185 and /livox/lidar_3JEDL9M001C1691."
+    );
 
     let avia_1691_handle = tokio::spawn(async move {
         let mut avia_1691_msg_count: usize = 0;
@@ -104,15 +110,8 @@ async fn run_ros_subscribers(
                 msg = subsc_1691.next() => {
                     match msg {
                         Some(message) => {
-                            let points_num = (message.width * message.height) as usize;
-                            log::debug!("avia_1691 subscriber points: {}", points_num);
-                            let points = match parse_livox_pointcloud2(&message) {
-                                Ok(pts) => pts,
-                                Err(e) => {
-                                    log::error!("Error parsing point cloud for avia_1691: {:?}", e);
-                                    continue;
-                                }
-                            };
+                            log::debug!("avia_1691 subscriber points: {}", message.point_num as usize);
+                            let points = parse_livox_custom_msg(&message);
 
                             let filename = format!("avia/pcd/frame_{}.pcd", avia_1691_msg_count);
                             match save_pcd(&points, SAVE_DIR, &filename) {
@@ -372,6 +371,24 @@ async fn run_ros_subscribers(
     Ok(())
 }
 
+fn parse_livox_custom_msg(msg: &CustomMsg) -> Vec<PointXYZT> {
+    let mut points = Vec::with_capacity(msg.point_num as usize);
+
+    for p in &msg.points {
+        let timestamp_ns = msg.timebase + p.offset_time as u64;
+        let timestamp_sec = timestamp_ns as f64 * 1.0e-9;
+
+        points.push(PointXYZT {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            timestamp: timestamp_sec,
+        });
+    }
+
+    points
+}
+
 fn parse_livox_pointcloud2(cloud: &PointCloud2) -> Result<Vec<PointXYZT>> {
     let points_num = (cloud.width * cloud.height) as usize;
     let point_step = cloud.point_step as usize;
@@ -422,7 +439,10 @@ fn parse_livox_pointcloud2(cloud: &PointCloud2) -> Result<Vec<PointXYZT>> {
 }
 
 // IMUデータをJSONファイルに保存
-async fn save_imu_data_to_json(device_type: &str, imu_data_queue: &Arc<Mutex<VecDeque<LivoxIMU>>>) -> Result<()> {
+async fn save_imu_data_to_json(
+    device_type: &str,
+    imu_data_queue: &Arc<Mutex<VecDeque<LivoxIMU>>>,
+) -> Result<()> {
     use serde::Serialize;
 
     #[derive(Serialize)]
