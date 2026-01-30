@@ -23,8 +23,8 @@ const IMU_BUFFER_DURATION: Duration = Duration::from_secs(1); // 1秒ごとに�
 #[derive(Debug, Clone)]
 struct LivoxIMU {
     timestamp: u64,
-    angular_velocity: Vec<[f32; 3]>,
-    linear_acceleration: Vec<[f32; 3]>,
+    angular_velocity: [f32; 3],
+    linear_acceleration: [f32; 3],
 }
 
 #[tokio::main]
@@ -100,6 +100,7 @@ async fn run_ros_subscribers(
 
     let avia_1691_handle = tokio::spawn(async move {
         let mut avia_1691_msg_count: usize = 0;
+        let mut pcd_points = Vec::new();
 
         loop {
             tokio::select! {
@@ -112,11 +113,15 @@ async fn run_ros_subscribers(
                         Some(message) => {
                             log::debug!("avia_1691 subscriber points: {}", message.point_num as usize);
                             let points = parse_livox_custom_msg(&message);
+                            pcd_points.extend(points);
 
                             let filename = format!("avia/pcd/frame_{}.pcd", avia_1691_msg_count);
-                            match save_pcd(&points, SAVE_DIR, &filename) {
-                                Ok(_) => log::info!("Saved avia_1691 point cloud to {}", filename),
-                                Err(e) => log::error!("Failed to save avia_1691 point cloud: {:?}", e),
+                            if avia_1691_msg_count % 2 == 0 {
+                                match save_pcd(&pcd_points, SAVE_DIR, &filename) {
+                                    Ok(_) => log::info!("Saved avia_1691 point cloud to {}", filename),
+                                    Err(e) => log::error!("Failed to save avia_1691 point cloud: {:?}", e),
+                                }
+                                pcd_points.clear();
                             }
 
                             avia_1691_msg_count += 1;
@@ -167,81 +172,38 @@ async fn run_ros_subscribers(
     });
 
     let mid_imu_handle = tokio::spawn(async move {
-        let mut current_batch_angular: Vec<[f32; 3]> = Vec::new();
-        let mut current_batch_linear: Vec<[f32; 3]> = Vec::new();
-        let mut batch_start_time: Option<Instant> = None;
-        let mut first_timestamp: u64 = 0;
-        let mut total_received = 0; // デバッグ用
+        let mut current_angular: [f32; 3] = [0.0; 3];
+        let mut current_linear: [f32; 3] = [0.0; 3];
+        let mut total_received = 0; // Debug
 
         loop {
             tokio::select! {
                 _ = shutdown_4201_imu.recv() => {
                     log::info!("Shutdown signal received for mid360 IMU subscriber.");
-                    if !current_batch_angular.is_empty() {
-                        let imu_data = LivoxIMU {
-                            timestamp: first_timestamp,
-                            angular_velocity: current_batch_angular,
-                            linear_acceleration: current_batch_linear,
-                        };
-                        mid_imu_data_queue.lock().unwrap().push_back(imu_data);
-                        log::info!("Saved final IMU batch");
-                    }
                     break;
                 }
                 msg = subsc_4201_imu.next() => {
                     match msg {
                         Some(message) => {
-                            total_received += 1;
-                            let now = Instant::now();
+                            // total_received += 1;
+                            // let now = Instant::now();
                             let current_timestamp = message.header.stamp.sec as u64 * 1_000_000_000
                                                 + message.header.stamp.nanosec as u64;
 
-                            // 最初のメッセージ
-                            if batch_start_time.is_none() {
-                                batch_start_time = Some(now);
-                                first_timestamp = current_timestamp;
-                                current_batch_angular.clear();
-                                current_batch_linear.clear();
-                                log::info!("Started new IMU batch at timestamp {}", first_timestamp);
-                            }
-                            // 1秒経過チェック
-                            else if now.duration_since(batch_start_time.unwrap()) >= IMU_BUFFER_DURATION {
-                                let batch_size = current_batch_angular.len();
+                            current_angular[0] = message.angular_velocity.x as f32;
+                            current_angular[1] = message.angular_velocity.y as f32;
+                            current_angular[2] = message.angular_velocity.z as f32;
+                            current_linear[0] = message.linear_acceleration.x as f32;
+                            current_linear[1] = message.linear_acceleration.y as f32;
+                            current_linear[2] = message.linear_acceleration.z as f32;
 
-                                // ★重要: std::mem::takeで所有権を移動（clone()不要）
-                                let imu_data = LivoxIMU {
-                                    timestamp: first_timestamp,
-                                    angular_velocity: std::mem::take(&mut current_batch_angular),
-                                    linear_acceleration: std::mem::take(&mut current_batch_linear),
-                                };
+                            let imu_data = LivoxIMU {
+                                timestamp: current_timestamp,
+                                angular_velocity: current_angular.clone(),
+                                linear_acceleration: current_linear.clone(),
+                            };
 
-                                // キューに追加（Mutexのロックを最小限に）
-                                {
-                                    let mut queue = mid_imu_data_queue.lock().unwrap();
-                                    queue.push_back(imu_data);
-                                }
-
-                                log::info!("Saved IMU batch: {} samples (expected ~200, total received: {})",
-                                        batch_size, total_received);
-
-                                // 新しいバッチを開始
-                                batch_start_time = Some(now);
-                                first_timestamp = current_timestamp;
-                                current_batch_angular = Vec::with_capacity(250);
-                                current_batch_linear = Vec::with_capacity(250);
-                            }
-
-                            // 現在のバッチに追加
-                            current_batch_angular.push([
-                                message.angular_velocity.x as f32,
-                                message.angular_velocity.y as f32,
-                                message.angular_velocity.z as f32,
-                            ]);
-                            current_batch_linear.push([
-                                message.linear_acceleration.x as f32,
-                                message.linear_acceleration.y as f32,
-                                message.linear_acceleration.z as f32,
-                            ]);
+                            mid_imu_data_queue.lock().unwrap().push_back(imu_data);
                         }
                         None => break,
                     }
@@ -251,81 +213,36 @@ async fn run_ros_subscribers(
     });
 
     let avia_imu_handle = tokio::spawn(async move {
-        let mut current_batch_angular: Vec<[f32; 3]> = Vec::new();
-        let mut current_batch_linear: Vec<[f32; 3]> = Vec::new();
-        let mut batch_start_time: Option<Instant> = None;
-        let mut first_timestamp: u64 = 0;
-        let mut total_received = 0; // デバッグ用
+        let mut current_angular: [f32; 3] = [0.0; 3];
+        let mut current_linear: [f32; 3] = [0.0; 3];
+        let mut total_received = 0; // Debug
 
         loop {
             tokio::select! {
                 _ = shutdown_1691_imu.recv() => {
                     log::info!("Shutdown signal received for avia 1691 IMU subscriber.");
-                    if !current_batch_angular.is_empty() {
-                        let imu_data = LivoxIMU {
-                            timestamp: first_timestamp,
-                            angular_velocity: current_batch_angular,
-                            linear_acceleration: current_batch_linear,
-                        };
-                        avia_imu_data_queue.lock().unwrap().push_back(imu_data);
-                        log::info!("Saved final IMU batch");
-                    }
                     break;
                 }
                 msg = subsc_1691_imu.next() => {
                     match msg {
                         Some(message) => {
-                            total_received += 1;
-                            let now = Instant::now();
                             let current_timestamp = message.header.stamp.sec as u64 * 1_000_000_000
                                                 + message.header.stamp.nanosec as u64;
 
-                            // 最初のメッセージ
-                            if batch_start_time.is_none() {
-                                batch_start_time = Some(now);
-                                first_timestamp = current_timestamp;
-                                current_batch_angular.clear();
-                                current_batch_linear.clear();
-                                log::info!("Started new IMU batch at timestamp {}", first_timestamp);
-                            }
-                            // 1秒経過チェック
-                            else if now.duration_since(batch_start_time.unwrap()) >= IMU_BUFFER_DURATION {
-                                let batch_size = current_batch_angular.len();
+                            current_angular[0] = message.angular_velocity.x as f32;
+                            current_angular[1] = message.angular_velocity.y as f32;
+                            current_angular[2] = message.angular_velocity.z as f32;
+                            current_linear[0] = message.linear_acceleration.x as f32;
+                            current_linear[1] = message.linear_acceleration.y as f32;
+                            current_linear[2] = message.linear_acceleration.z as f32;
 
-                                // ★重要: std::mem::takeで所有権を移動（clone()不要）
-                                let imu_data = LivoxIMU {
-                                    timestamp: first_timestamp,
-                                    angular_velocity: std::mem::take(&mut current_batch_angular),
-                                    linear_acceleration: std::mem::take(&mut current_batch_linear),
-                                };
+                            let imu_data = LivoxIMU {
+                                timestamp: current_timestamp,
+                                angular_velocity: current_angular.clone(),
+                                linear_acceleration: current_linear.clone(),
+                            };
 
-                                // キューに追加（Mutexのロックを最小限に）
-                                {
-                                    let mut queue = avia_imu_data_queue.lock().unwrap();
-                                    queue.push_back(imu_data);
-                                }
-
-                                log::info!("Saved IMU batch: {} samples (expected ~200, total received: {})",
-                                        batch_size, total_received);
-
-                                // 新しいバッチを開始
-                                batch_start_time = Some(now);
-                                first_timestamp = current_timestamp;
-                                current_batch_angular = Vec::with_capacity(250);
-                                current_batch_linear = Vec::with_capacity(250);
-                            }
-
-                            // 現在のバッチに追加
-                            current_batch_angular.push([
-                                message.angular_velocity.x as f32,
-                                message.angular_velocity.y as f32,
-                                message.angular_velocity.z as f32,
-                            ]);
-                            current_batch_linear.push([
-                                message.linear_acceleration.x as f32,
-                                message.linear_acceleration.y as f32,
-                                message.linear_acceleration.z as f32,
-                            ]);
+                            avia_imu_data_queue.lock().unwrap().push_back(imu_data);
                         }
                         None => break,
                     }
@@ -376,13 +293,13 @@ fn parse_livox_custom_msg(msg: &CustomMsg) -> Vec<PointXYZT> {
 
     for p in &msg.points {
         let timestamp_ns = msg.timebase + p.offset_time as u64;
-        let timestamp_sec = timestamp_ns as f64 * 1.0e-9;
+        // let timestamp_sec = timestamp_ns as f64 * 1.0e-9;
 
         points.push(PointXYZT {
             x: p.x,
             y: p.y,
             z: p.z,
-            timestamp: timestamp_sec,
+            timestamp: timestamp_ns as f64,
         });
     }
 
@@ -448,9 +365,9 @@ async fn save_imu_data_to_json(
     #[derive(Serialize)]
     struct SerializableIMU {
         timestamp: u64,
-        angular_velocity: Vec<[f32; 3]>,
-        linear_acceleration: Vec<[f32; 3]>,
-        sample_count: usize,
+        angular_velocity: [f32; 3],
+        linear_acceleration: [f32; 3],
+        // sample_count: usize,
     }
 
     let queue = imu_data_queue.lock().unwrap();
@@ -458,7 +375,7 @@ async fn save_imu_data_to_json(
         .iter()
         .map(|imu| SerializableIMU {
             timestamp: imu.timestamp,
-            sample_count: imu.angular_velocity.len(),
+            // sample_count: imu.angular_velocity.len(),
             angular_velocity: imu.angular_velocity.clone(),
             linear_acceleration: imu.linear_acceleration.clone(),
         })
